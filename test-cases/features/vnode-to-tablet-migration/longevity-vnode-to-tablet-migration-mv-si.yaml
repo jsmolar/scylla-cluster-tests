@@ -7,7 +7,7 @@ test_metadata:
     and a global index (both with tablets of their own); all use ICS and tombstone_gc 'repair'.
     Prepare writes partitions 1..10M; during the migration a cassandra-stress user profile inserts
     partitions 10M+1..20M and reads the base, views and indexes over 1..10M.
-  test_type: longevity
+  test_type: features
   tier: ondemand
   duration_class: medium
   supported_backends:
@@ -17,6 +17,8 @@ test_metadata:
   workload: mv
   features:
     - tablets
+    - vnode-to-tablet-migration
+    - tls-ssl
   team_ownership: scylladb/storage-qa
 
 test_duration: 600
