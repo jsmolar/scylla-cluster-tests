@@ -202,6 +202,15 @@ def _call_extra_results(extra_results: Optional[Callable[[], dict[str, float]]],
         return None
 
 
+def _find_workload_in_test_name(test_name: str) -> str | None:
+    """Find the workload of a latency cycle in the test name, e.g. 'test_read_disk_only_gradual' -> 'read_disk_only'."""
+    # the specific read workloads go first, each of them contains "read" as well
+    for workload in ("read_disk_only", "read_partial_cache", "read", "write", "mixed"):
+        if workload in test_name:
+            return workload
+    return None
+
+
 def latency_calculator_decorator(  # noqa: PLR0915
     original_function: Optional[Callable] = None,
     *,
@@ -285,19 +294,8 @@ def latency_calculator_decorator(  # noqa: PLR0915
                 screenshots = (
                     monitoring_set.get_grafana_screenshots(node=monitor, test_start_time=start) if monitor else []
                 )
-                if workload_type:
-                    workload = workload_type
-                elif "read_disk_only" in test_name:
-                    workload = "read_disk_only"
-                elif "read" in test_name:
-                    workload = "read"
-                elif "write" in test_name:
-                    workload = "write"
-                elif "mixed" in test_name:
-                    workload = "mixed"
-                elif tester.params.get("workload_name"):
-                    workload = tester.params["workload_name"]
-                else:
+                workload = workload_type or _find_workload_in_test_name(test_name) or tester.params.get("workload_name")
+                if not workload:
                     if func_exception:
                         raise func_exception  # noqa: TRY201
                     return res
