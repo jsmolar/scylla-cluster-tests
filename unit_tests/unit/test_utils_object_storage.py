@@ -1,8 +1,18 @@
 """Unit tests for sdcm.utils.object_storage."""
 
+from collections import namedtuple
+from contextlib import contextmanager
+
 import pytest
 
-from sdcm.utils.object_storage import backup_bucket_region, object_storage_endpoints
+from sdcm.utils.object_storage import (
+    DROP_KEYSPACE_TIMEOUT,
+    backup_bucket_region,
+    drop_object_storage_keyspaces,
+    object_storage_endpoints,
+)
+
+KeyspaceRow = namedtuple("KeyspaceRow", "keyspace_name storage_type")
 
 OCI_ENDPOINT_TEMPLATE = {
     "name": "https://ns.compat.objectstorage.{region}.oci.customer-oci.com",
@@ -64,3 +74,91 @@ def test_missing_object_storage_endpoints(append_scylla_yaml):
     params = Params(cluster_backend="oci", append_scylla_yaml=append_scylla_yaml)
 
     assert object_storage_endpoints(params) == []
+
+
+class FakeSession:
+    """CQL session that answers the `scylla_keyspaces` query and records the other statements."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.executed = []
+
+    def execute(self, statement, timeout=None):
+        """Return the keyspace rows for a SELECT, record any other statement."""
+        if statement.startswith("SELECT"):
+            return self.rows
+        self.executed.append((statement, timeout))
+        return []
+
+
+class FakeNode:
+    """DB node that is live or not."""
+
+    def __init__(self, name, live=True):
+        self.name = name
+        self.live = live
+
+    def _is_node_ready_run_scylla_commands(self):
+        """Tell if the node is live, as the real method does."""
+        return self.live
+
+
+class FakeCluster:
+    """DB cluster with a CQL connection to `session`, which records the node it connects to."""
+
+    def __init__(self, session, data_nodes=None):
+        self.session = session
+        self.data_nodes = data_nodes if data_nodes is not None else [FakeNode("node-1")]
+        self.connected_to = []
+
+    @contextmanager
+    def cql_connection_patient(self, node):
+        """Yield the fake session, as the real method yields a CQL session."""
+        self.connected_to.append(node.name)
+        yield self.session
+
+
+def test_drop_object_storage_keyspaces_drops_only_keyspaces_in_a_bucket():
+    """Keyspaces on S3 and GCS are dropped; local keyspaces, with or without a storage type, stay."""
+    session = FakeSession(
+        [
+            KeyspaceRow("ks_s3", "S3"),
+            KeyspaceRow("ks_local", "LOCAL"),
+            KeyspaceRow("ks_tablets", None),
+            KeyspaceRow("ks_gcs", "GS"),
+        ]
+    )
+
+    assert drop_object_storage_keyspaces(FakeCluster(session)) == ["ks_gcs", "ks_s3"]
+    assert session.executed == [
+        ('DROP KEYSPACE IF EXISTS "ks_gcs"', DROP_KEYSPACE_TIMEOUT),
+        ('DROP KEYSPACE IF EXISTS "ks_s3"', DROP_KEYSPACE_TIMEOUT),
+    ]
+
+
+def test_drop_object_storage_keyspaces_without_keyspaces_in_a_bucket():
+    """A cluster with local keyspaces only gets no DROP."""
+    session = FakeSession([KeyspaceRow("ks_local", None)])
+
+    assert drop_object_storage_keyspaces(FakeCluster(session)) == []
+    assert session.executed == []
+
+
+def test_drop_object_storage_keyspaces_runs_on_the_first_live_node():
+    """A node that is down is skipped, and the drop runs on the next live one."""
+    session = FakeSession([KeyspaceRow("ks_s3", "S3")])
+    cluster = FakeCluster(session, [FakeNode("node-1", live=False), FakeNode("node-2"), FakeNode("node-3")])
+
+    assert drop_object_storage_keyspaces(cluster) == ["ks_s3"]
+    assert cluster.connected_to == ["node-2"]
+
+
+def test_drop_object_storage_keyspaces_without_a_live_node():
+    """With every node down nothing is dropped, and the caller gets an error to report."""
+    session = FakeSession([KeyspaceRow("ks_s3", "S3")])
+    cluster = FakeCluster(session, [FakeNode("node-1", live=False)])
+
+    with pytest.raises(RuntimeError, match="No live node"):
+        drop_object_storage_keyspaces(cluster)
+    assert cluster.connected_to == []
+    assert session.executed == []
