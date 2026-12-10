@@ -1,7 +1,7 @@
 test_metadata:
   description: >-
     Vnode-to-tablet migration of a TimeWindowCompactionStrategy table filled to ~65% of the
-    disk on a 6-node cluster, without nemesis. The table has 10-minute windows, a 2-day TTL
+    disk on a 6-node cluster, without nemesis. The table has 30-minute windows, a 1-day TTL
     and tombstone_gc 'repair'. A cassandra-stress mixed load of 10k ops/s (1:9 write/read)
     from two loaders runs for 60m before the migration, during it and 60m after it, and the
     latencies of the three phases are compared.
@@ -46,12 +46,13 @@ parallel_node_operations: true
 nemesis_during_prepare: false
 
 # cassandra-stress finds the table and keeps its options.
-# - 10-minute windows split the ~2h prepare into ~12 windows, so no window holds most of the data.
+# - 30-minute windows split the ~2h prepare into ~4 windows. Scylla allows at most 50 windows
+#   (twcs_max_window_count), so the 1-day TTL gives 48.
 # - tombstone_gc 'repair' is a prerequisite of the migration. Repair cannot run during the
-#   migration, so no data expires and the TTL only has to outlast the test.
+#   migration, so no data is purged. Expired rows fail the reads, so the TTL has to outlast the test.
 pre_create_keyspace:
   - "CREATE KEYSPACE IF NOT EXISTS keyspace1 WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'enabled': false}"
-  - "CREATE TABLE IF NOT EXISTS keyspace1.standard1 (key blob PRIMARY KEY, \"C0\" blob, \"C1\" blob, \"C2\" blob, \"C3\" blob) WITH compaction = {'class': 'TimeWindowCompactionStrategy', 'compaction_window_unit': 'MINUTES', 'compaction_window_size': 10} AND default_time_to_live = 172800 AND tombstone_gc = {'mode': 'repair'}"
+  - "CREATE TABLE IF NOT EXISTS keyspace1.standard1 (key blob PRIMARY KEY, \"C0\" blob, \"C1\" blob, \"C2\" blob, \"C3\" blob) WITH compaction = {'class': 'TimeWindowCompactionStrategy', 'compaction_window_unit': 'MINUTES', 'compaction_window_size': 30} AND default_time_to_live = 86400 AND tombstone_gc = {'mode': 'repair'}"
 
 # Let the last windows compact before the pre-migration benchmark
 prepare_wait_no_compactions_timeout: 120  # (minutes)
