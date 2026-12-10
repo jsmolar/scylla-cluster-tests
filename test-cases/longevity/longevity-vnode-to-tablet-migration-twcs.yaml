@@ -1,0 +1,111 @@
+test_metadata:
+  description: >-
+    Vnode-to-tablet migration of a TimeWindowCompactionStrategy table filled to ~65% of the
+    disk on a 6-node cluster, without nemesis. The table has 10-minute windows, a 2-day TTL
+    and tombstone_gc 'repair'. A cassandra-stress mixed load of 10k ops/s (1:9 write/read)
+    from two loaders runs for 60m before the migration, during it and 60m after it, and the
+    latencies of the three phases are compared.
+  test_type: longevity
+  tier: ondemand
+  duration_class: medium
+  supported_backends:
+    - aws
+  stress_tools:
+    - cassandra-stress
+  workload: mixed
+  features:
+    - tablets
+    - twcs
+    - tls-ssl
+  team_ownership: scylladb/storage-qa
+
+# The migration doc asks for disk utilization below 50%; this test checks the migration above it.
+test_duration: 1200
+
+# 6 DB nodes across 3 simulated racks (2 nodes per rack), RF=3
+n_db_nodes: 6
+n_loaders: 2
+seeds_num: 3
+simulated_racks: 3
+
+round_robin: true
+
+instance_type_db: 'i8g.xlarge'
+
+# First check that the migration fits on the disk; nemeses come once it does
+nemesis_class_name: 'NoOpMonkey'
+
+user_prefix: 'longevity-vnode-to-tablet-migration-twcs'
+
+server_encrypt: true
+client_encrypt: true
+
+hinted_handoff: 'enabled'
+parallel_node_operations: true
+
+nemesis_during_prepare: false
+
+# cassandra-stress finds the table and keeps its options.
+# - 10-minute windows split the ~2h prepare into ~12 windows, so no window holds most of the data.
+# - tombstone_gc 'repair' is a prerequisite of the migration. Repair cannot run during the
+#   migration, so no data expires and the TTL only has to outlast the test.
+pre_create_keyspace:
+  - "CREATE KEYSPACE IF NOT EXISTS keyspace1 WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'enabled': false}"
+  - "CREATE TABLE IF NOT EXISTS keyspace1.standard1 (key blob PRIMARY KEY, \"C0\" blob, \"C1\" blob, \"C2\" blob, \"C3\" blob) WITH compaction = {'class': 'TimeWindowCompactionStrategy', 'compaction_window_unit': 'MINUTES', 'compaction_window_size': 10} AND default_time_to_live = 172800 AND tombstone_gc = {'mode': 'repair'}"
+
+# Let the last windows compact before the pre-migration benchmark
+prepare_wait_no_compactions_timeout: 120  # (minutes)
+
+# Dataset is sized from the available disk.
+# effective_disk_size_bytes is the available disk / 1.1, so fill_percent 73 fills ~66% of the disk
+# on each node after prepare.
+stress_template_context:
+  fill_percent: 73
+  replication_factor: 3
+  col_count: 4
+  col_size_bytes: 512
+  row_size_bytes: "{{ col_count * col_size_bytes + 10 }}"  # + key
+  total_rows: "{{ ((effective_disk_size_bytes * db_node_count_per_dc * fill_percent) // 100 // replication_factor // row_size_bytes) | int }}"
+  rows_per_cmd: "{{ total_rows // 2 }}"
+  populated_rows: "{{ rows_per_cmd * 2 }}"
+
+prepare_write_cmd:
+  - >-
+    cassandra-stress write cl=QUORUM n={{ rows_per_cmd }}
+    -schema 'replication(strategy=NetworkTopologyStrategy,replication_factor={{ replication_factor }}) compaction(strategy=TimeWindowCompactionStrategy)'
+    -mode cql3 native
+    -rate threads=80
+    -pop seq=1..{{ rows_per_cmd }}
+    -col 'n=FIXED({{ col_count }}) size=FIXED({{ col_size_bytes }})'
+    -log interval=5
+  - >-
+    cassandra-stress write cl=QUORUM n={{ rows_per_cmd }}
+    -schema 'replication(strategy=NetworkTopologyStrategy,replication_factor={{ replication_factor }}) compaction(strategy=TimeWindowCompactionStrategy)'
+    -mode cql3 native
+    -rate threads=80
+    -pop seq={{ rows_per_cmd + 1 }}..{{ populated_rows }}
+    -col 'n=FIXED({{ col_count }}) size=FIXED({{ col_size_bytes }})'
+    -log interval=5
+
+# TWCS does not compact across windows, so every overwrite stays on the disk.
+# 1,000 writes/s in total add ~4 GB per node per hour (~0.4% of the disk).
+# The stress is killed when the migration ends; the duration only has to outlast it.
+stress_cmd:
+  - >-
+    cassandra-stress mixed 'ratio(write=1,read=9)' cl=QUORUM duration=900m
+    -schema 'replication(strategy=NetworkTopologyStrategy,replication_factor={{ replication_factor }}) compaction(strategy=TimeWindowCompactionStrategy)'
+    -mode cql3 native
+    -rate threads=50 throttle=5000/s
+    -pop seq=1..{{ rows_per_cmd }}
+    -col 'n=FIXED({{ col_count }}) size=FIXED({{ col_size_bytes }})'
+    -log interval=5
+  - >-
+    cassandra-stress mixed 'ratio(write=1,read=9)' cl=QUORUM duration=900m
+    -schema 'replication(strategy=NetworkTopologyStrategy,replication_factor={{ replication_factor }}) compaction(strategy=TimeWindowCompactionStrategy)'
+    -mode cql3 native
+    -rate threads=50 throttle=5000/s
+    -pop seq={{ rows_per_cmd + 1 }}..{{ populated_rows }}
+    -col 'n=FIXED({{ col_count }}) size=FIXED({{ col_size_bytes }})'
+    -log interval=5
+
+use_hdrhistogram: true
