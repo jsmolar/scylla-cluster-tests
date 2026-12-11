@@ -139,6 +139,19 @@ def is_keyspace_pow2_converged(node, keyspace: str) -> bool:
     return converged
 
 
+def limit_scylla_bench_duration(stress_cmd: str, minutes: int) -> str:
+    """Set '-duration' of a scylla-bench command to the given number of minutes.
+
+    The 'duration' argument of run_stress_thread only sets the timeout of a scylla-bench
+    thread, so the command itself has to stop in time.  Other stress tools are returned as is.
+
+    Example: '... -max-rate 500 -duration=900m' with minutes=60 -> '... -max-rate 500 -duration=60m'
+    """
+    if not stress_cmd.startswith("scylla-bench"):
+        return stress_cmd
+    return re.sub(r"(\s-duration[=\s]+)\d+[smhd]", rf"\g<1>{minutes}m", stress_cmd)
+
+
 class VnodeToTabletMigrationTest(LongevityTest):
     """Test vnode to tablet migration scenarios."""
 
@@ -519,7 +532,11 @@ class VnodeToTabletMigrationTest(LongevityTest):
         round_robin = self.params.get("round_robin")
         for cmd in self.params.get("stress_cmd"):
             stress_queue.append(
-                self.run_stress_thread(stress_cmd=self.render_stress_cmd(cmd), duration=60, round_robin=round_robin)
+                self.run_stress_thread(
+                    stress_cmd=limit_scylla_bench_duration(self.render_stress_cmd(cmd), minutes=60),
+                    duration=60,
+                    round_robin=round_robin,
+                )
             )
         for stress in stress_queue:
             self.verify_stress_thread(stress)
@@ -576,7 +593,11 @@ class VnodeToTabletMigrationTest(LongevityTest):
         round_robin = self.params.get("round_robin")
         for cmd in self.params.get("stress_cmd"):
             stress_queue.append(
-                self.run_stress_thread(stress_cmd=self.render_stress_cmd(cmd), duration=60, round_robin=round_robin)
+                self.run_stress_thread(
+                    stress_cmd=limit_scylla_bench_duration(self.render_stress_cmd(cmd), minutes=60),
+                    duration=60,
+                    round_robin=round_robin,
+                )
             )
         for stress in stress_queue:
             self.verify_stress_thread(stress)

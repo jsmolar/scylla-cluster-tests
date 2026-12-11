@@ -15,7 +15,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from vnode_to_tablet_migration_test import NodeMigrationStatus, get_nodetool_migrate_to_tablets_status
+from vnode_to_tablet_migration_test import (
+    NodeMigrationStatus,
+    get_nodetool_migrate_to_tablets_status,
+    limit_scylla_bench_duration,
+)
 
 HOST_1 = "dc1c5a03-8878-49da-a6f3-bd27d6a2d85d"
 HOST_2 = "b1428349-2154-41c9-a5c1-dd33c71bd571"
@@ -87,3 +91,33 @@ def test_migrate_to_tablets_status_rejects_unknown_node_status(line):
 
     with pytest.raises(ValueError, match="unknown state"):
         get_nodetool_migrate_to_tablets_status(node_with_output(stdout), "ks")
+
+
+@pytest.mark.parametrize(
+    "stress_cmd, expected",
+    [
+        pytest.param(
+            "scylla-bench -mode=write -max-rate 500 -duration=900m",
+            "scylla-bench -mode=write -max-rate 500 -duration=60m",
+            id="scylla-bench-equals",
+        ),
+        pytest.param(
+            "scylla-bench -mode=read -duration 2h -timeout=30s",
+            "scylla-bench -mode=read -duration 60m -timeout=30s",
+            id="scylla-bench-space",
+        ),
+        pytest.param(
+            "cassandra-stress mixed duration=600m -rate threads=5",
+            "cassandra-stress mixed duration=600m -rate threads=5",
+            id="cassandra-stress-unchanged",
+        ),
+        pytest.param(
+            "latte run --duration=240m data_dir/latte/large_partitions.rn",
+            "latte run --duration=240m data_dir/latte/large_partitions.rn",
+            id="latte-unchanged",
+        ),
+    ],
+)
+def test_limit_scylla_bench_duration(stress_cmd, expected):
+    """Only a scylla-bench command gets its -duration replaced."""
+    assert limit_scylla_bench_duration(stress_cmd, minutes=60) == expected
