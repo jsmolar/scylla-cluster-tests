@@ -1,8 +1,8 @@
 test_metadata:
   description: >-
     Vnode-to-tablet migration of a TimeWindowCompactionStrategy table filled to ~65% of the
-    disk on a 6-node cluster, without nemesis. A scylla-bench timeseries write fills all 50
-    two-minute windows of the table (TTL 100 minutes, max_threshold 8, tombstone_gc 'repair').
+    disk on a 6-node cluster, without nemesis. A scylla-bench timeseries write fills all 13
+    eight-minute windows of the table (TTL 100 minutes, max_threshold 2, tombstone_gc 'repair').
     A light scylla-bench timeseries write and read load runs for 60m before the migration,
     during it and 60m after it, and the latencies of the three phases are compared.
   test_type: longevity
@@ -51,16 +51,18 @@ parallel_node_operations: true
 nemesis_during_prepare: false
 
 # scylla-bench finds the table and keeps its options.
-# - TTL 100 minutes / 2-minute windows = 50 windows, the twcs_max_window_count default.
-#   The prepare writes for the whole TTL, so every window holds the same amount of data.
+# - TTL 100 minutes / 8-minute windows = 13 windows. The prepare writes for the whole TTL, so every
+#   window holds the same amount of data. After the migration every window has one sstable per
+#   tablet (~770 per node), and 50 windows left a node with ~35,000 sstables and out of memory.
 # - max_threshold is the number of sstables resharding rewrites in one job. The inputs of a job
-#   are deleted when it ends, so 8 of ~50 sstables per shard need ~16% of extra space, 32 need ~64%.
+#   are deleted when it ends, so 2 of ~13 sstables per shard need ~15% of extra space.
+#   min_threshold cannot be above max_threshold.
 # - tombstone_gc 'repair' is a prerequisite of the migration. Repair cannot run during the
 #   migration, so the expired data stays on the disk.
 # - No compression, so the row size is the size on the disk.
 pre_create_keyspace:
   - "CREATE KEYSPACE IF NOT EXISTS scylla_bench WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 3} AND tablets = {'enabled': false}"
-  - "CREATE TABLE IF NOT EXISTS scylla_bench.test (pk bigint, ck bigint, v blob, PRIMARY KEY (pk, ck)) WITH CLUSTERING ORDER BY (ck ASC) AND compaction = {'class': 'TimeWindowCompactionStrategy', 'compaction_window_unit': 'MINUTES', 'compaction_window_size': 2, 'max_threshold': 8} AND default_time_to_live = 6000 AND tombstone_gc = {'mode': 'repair'} AND compression = {}"
+  - "CREATE TABLE IF NOT EXISTS scylla_bench.test (pk bigint, ck bigint, v blob, PRIMARY KEY (pk, ck)) WITH CLUSTERING ORDER BY (ck ASC) AND compaction = {'class': 'TimeWindowCompactionStrategy', 'compaction_window_unit': 'MINUTES', 'compaction_window_size': 8, 'min_threshold': 2, 'max_threshold': 2} AND default_time_to_live = 6000 AND tombstone_gc = {'mode': 'repair'} AND compression = {}"
 
 # Let the last windows compact before the pre-migration benchmark.
 # A major compaction rewrites whole windows and does not fit on the disk at this fill level.
@@ -69,9 +71,9 @@ prepare_wait_no_compactions_trigger_major: false
 
 # The prepare write rate is sized from the available disk.
 # fill_percent is the share of the usable /var/lib/scylla disk (per node, after RF) the prepare writes
-# in prepare_minutes. On i8g.xlarge it gives ~24,800 rows/s.
+# in prepare_minutes. On i8g.xlarge it gives ~23,300 rows/s.
 stress_template_context:
-  fill_percent: 70
+  fill_percent: 66
   replication_factor: 3
   row_size_bytes: 8000
   prepare_minutes: 100
