@@ -25,7 +25,7 @@ test_duration: 1200
 
 # 6 DB nodes across 3 simulated racks (2 nodes per rack), RF=3
 n_db_nodes: 6
-n_loaders: 2
+n_loaders: 1
 seeds_num: 3
 simulated_racks: 3
 
@@ -33,10 +33,11 @@ round_robin: true
 
 instance_type_db: 'i8g.xlarge'
 
-# One loader writes the whole dataset: two timeseries writers would write the same keys
+# One loader writes the whole dataset: two timeseries writers would write the same keys.
+# ~7,700 rows/s of 8 KB over TLS; 16 vCPU carried three times that rate.
 sizing_loader:
-  vcpu: 16
-  memory: '>=32'
+  vcpu: 8
+  memory: '>=16'
 
 # First check that the migration fits on the disk; nemeses come once it does
 nemesis_class_name: 'NoOpMonkey'
